@@ -107,21 +107,23 @@ class _YoutubeCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (active && videoId.isNotEmpty)
-            _YoutubeMiniPlayer(videoId: videoId)
+            _YoutubeViewport(child: _YoutubeMiniPlayer(videoId: videoId))
           else
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Ink.image(
-                image: NetworkImage(
-                  'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
-                ),
-                fit: BoxFit.cover,
-                child: InkWell(
-                  onTap: videoId.isEmpty ? null : onActivate,
-                  child: const Center(
-                    child: CircleAvatar(
-                      radius: 28,
-                      child: Icon(Icons.play_arrow, size: 36),
+            _YoutubeViewport(
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Ink.image(
+                  image: NetworkImage(
+                    'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+                  ),
+                  fit: BoxFit.cover,
+                  child: InkWell(
+                    onTap: videoId.isEmpty ? null : onActivate,
+                    child: const Center(
+                      child: CircleAvatar(
+                        radius: 28,
+                        child: Icon(Icons.play_arrow, size: 36),
+                      ),
                     ),
                   ),
                 ),
@@ -150,6 +152,26 @@ class _YoutubeCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Keeps an interactive iframe away from the page edges so touch and pointer
+/// users always have a gutter available for scrolling the surrounding list.
+class _YoutubeViewport extends StatelessWidget {
+  const _YoutubeViewport({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+    child: Align(
+      alignment: Alignment.center,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: child,
+      ),
+    ),
+  );
 }
 
 class _YoutubeMiniPlayer extends StatefulWidget {
