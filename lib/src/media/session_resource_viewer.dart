@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 
 import 'resource_cache_stub.dart'
     if (dart.library.io) 'resource_cache_io.dart'
@@ -33,12 +35,14 @@ class SessionResourcesPage extends StatefulWidget {
 
 class _SessionResourcesPageState extends State<SessionResourcesPage> {
   String? _activeVideoId;
+  String? _activeYoutubeId;
 
   @override
   Widget build(BuildContext context) {
     final images = _ofType(SessionMediaType.image);
     final videos = _ofType(SessionMediaType.video);
     final pdfs = _ofType(SessionMediaType.pdf);
+    final youtube = _ofType(SessionMediaType.youtube);
     return Scaffold(
       appBar: AppBar(title: const Text('Resources')),
       body: ListView(
@@ -63,6 +67,15 @@ class _SessionResourcesPageState extends State<SessionResourcesPage> {
             for (final asset in pdfs)
               _PdfCard(asset: asset, repository: widget.repository),
           ],
+          if (youtube.isNotEmpty) ...[
+            _GroupHeader(title: 'YouTube', count: youtube.length),
+            for (final asset in youtube)
+              _YoutubeCard(
+                asset: asset,
+                active: _activeYoutubeId == asset.id,
+                onActivate: () => setState(() => _activeYoutubeId = asset.id),
+              ),
+          ],
         ],
       ),
     );
@@ -71,6 +84,100 @@ class _SessionResourcesPageState extends State<SessionResourcesPage> {
   List<SessionMediaAsset> _ofType(SessionMediaType type) => widget.assets
       .where((asset) => asset.type == type)
       .toList(growable: false);
+}
+
+class _YoutubeCard extends StatelessWidget {
+  const _YoutubeCard({
+    required this.asset,
+    required this.active,
+    required this.onActivate,
+  });
+
+  final SessionMediaAsset asset;
+  final bool active;
+  final VoidCallback onActivate;
+
+  @override
+  Widget build(BuildContext context) {
+    final videoId = asset.videoId ?? '';
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (active && videoId.isNotEmpty)
+            _YoutubeMiniPlayer(videoId: videoId)
+          else
+            AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Ink.image(
+                image: NetworkImage(
+                  'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+                ),
+                fit: BoxFit.cover,
+                child: InkWell(
+                  onTap: videoId.isEmpty ? null : onActivate,
+                  child: const Center(
+                    child: CircleAvatar(
+                      radius: 28,
+                      child: Icon(Icons.play_arrow, size: 36),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ListTile(
+            leading: const Icon(Icons.play_circle_outline),
+            title: Text(asset.title),
+            subtitle:
+                asset.description?.isNotEmpty == true
+                    ? Text(asset.description!)
+                    : const Text('YouTube video'),
+            trailing: IconButton(
+              tooltip: 'Open in YouTube',
+              onPressed:
+                  asset.externalUrl == null
+                      ? null
+                      : () => launchUrl(
+                        Uri.parse(asset.externalUrl!),
+                        mode: LaunchMode.externalApplication,
+                      ),
+              icon: const Icon(Icons.open_in_new),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _YoutubeMiniPlayer extends StatefulWidget {
+  const _YoutubeMiniPlayer({required this.videoId});
+
+  final String videoId;
+
+  @override
+  State<_YoutubeMiniPlayer> createState() => _YoutubeMiniPlayerState();
+}
+
+class _YoutubeMiniPlayerState extends State<_YoutubeMiniPlayer> {
+  late final YoutubePlayerController _controller =
+      YoutubePlayerController.fromVideoId(
+        videoId: widget.videoId,
+        autoPlay: false,
+        params: const YoutubePlayerParams(showFullscreenButton: true),
+      );
+
+  @override
+  void dispose() {
+    _controller.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      YoutubePlayer(controller: _controller, aspectRatio: 16 / 9);
 }
 
 class _GroupHeader extends StatelessWidget {

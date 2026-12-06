@@ -15,7 +15,8 @@ import 'storage_upload_stub.dart'
 enum SessionMediaType {
   image,
   video,
-  pdf;
+  pdf,
+  youtube;
 
   static SessionMediaType fromName(String? value) => values.firstWhere(
     (type) => type.name == value,
@@ -26,6 +27,7 @@ enum SessionMediaType {
     SessionMediaType.image => Icons.image_outlined,
     SessionMediaType.video => Icons.video_library_outlined,
     SessionMediaType.pdf => Icons.picture_as_pdf_outlined,
+    SessionMediaType.youtube => Icons.play_circle_outline,
   };
 }
 
@@ -43,6 +45,8 @@ class SessionMediaAsset {
     this.visibleToPatient = true,
     this.status = 'ready',
     this.version = 1,
+    this.externalUrl,
+    this.videoId,
   });
 
   factory SessionMediaAsset.fromDocument(
@@ -62,6 +66,8 @@ class SessionMediaAsset {
       visibleToPatient: data['visibleToPatient'] as bool? ?? true,
       status: data['status'] as String? ?? 'ready',
       version: (data['version'] as num?)?.toInt() ?? 1,
+      externalUrl: data['externalUrl'] as String?,
+      videoId: data['videoId'] as String?,
     );
   }
 
@@ -77,6 +83,10 @@ class SessionMediaAsset {
   final bool visibleToPatient;
   final String status;
   final int version;
+  final String? externalUrl;
+  final String? videoId;
+
+  bool get isExternal => externalUrl?.isNotEmpty == true;
 }
 
 class SessionMediaRepository {
@@ -94,31 +104,92 @@ class SessionMediaRepository {
   final FirebaseFunctions _functions;
 
   Stream<List<SessionMediaAsset>> watchStandardMedia(String sessionId) =>
-      _firestore
-          .collection('programme_sessions')
-          .doc(sessionId)
-          .collection('media')
-          .where('status', isEqualTo: 'published')
-          .orderBy('sortOrder')
-          .snapshots()
-          .timeFirstEvent('load_session_media')
-          .map(
-            (snapshot) =>
-                snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
-          );
+      _combineResources(
+        _firestore
+            .collection('programme_sessions')
+            .doc(sessionId)
+            .collection('media')
+            .where('status', isEqualTo: 'published')
+            .orderBy('sortOrder')
+            .snapshots()
+            .timeFirstEvent('load_session_media')
+            .map(
+              (snapshot) =>
+                  snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
+            ),
+        _firestore
+            .collection('programme_sessions')
+            .doc(sessionId)
+            .collection('links')
+            .where('status', isEqualTo: 'published')
+            .orderBy('sortOrder')
+            .snapshots()
+            .timeFirstEvent('load_session_links')
+            .map(
+              (snapshot) =>
+                  snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
+            ),
+      );
 
   Stream<List<SessionMediaAsset>> watchAllStandardMedia(String sessionId) =>
-      _firestore
-          .collection('programme_sessions')
-          .doc(sessionId)
-          .collection('media')
-          .orderBy('sortOrder')
-          .snapshots()
-          .timeFirstEvent('load_session_media_all')
-          .map(
-            (snapshot) =>
-                snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
-          );
+      _combineResources(
+        _firestore
+            .collection('programme_sessions')
+            .doc(sessionId)
+            .collection('media')
+            .orderBy('sortOrder')
+            .snapshots()
+            .timeFirstEvent('load_session_media_all')
+            .map(
+              (snapshot) =>
+                  snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
+            ),
+        _firestore
+            .collection('programme_sessions')
+            .doc(sessionId)
+            .collection('links')
+            .orderBy('sortOrder')
+            .snapshots()
+            .timeFirstEvent('load_session_links_all')
+            .map(
+              (snapshot) =>
+                  snapshot.docs.map(SessionMediaAsset.fromDocument).toList(),
+            ),
+      );
+
+  Stream<List<SessionMediaAsset>> _combineResources(
+    Stream<List<SessionMediaAsset>> media,
+    Stream<List<SessionMediaAsset>> links,
+  ) {
+    late final StreamController<List<SessionMediaAsset>> controller;
+    StreamSubscription<List<SessionMediaAsset>>? mediaSubscription;
+    StreamSubscription<List<SessionMediaAsset>>? linkSubscription;
+    var mediaAssets = const <SessionMediaAsset>[];
+    var linkAssets = const <SessionMediaAsset>[];
+    void emit() {
+      final combined = [...mediaAssets, ...linkAssets]
+        ..sort((left, right) => left.sortOrder.compareTo(right.sortOrder));
+      controller.add(combined);
+    }
+
+    controller = StreamController<List<SessionMediaAsset>>(
+      onListen: () {
+        mediaSubscription = media.listen((assets) {
+          mediaAssets = assets;
+          emit();
+        }, onError: controller.addError);
+        linkSubscription = links.listen((assets) {
+          linkAssets = assets;
+          emit();
+        }, onError: controller.addError);
+      },
+      onCancel: () async {
+        await mediaSubscription?.cancel();
+        await linkSubscription?.cancel();
+      },
+    );
+    return controller.stream;
+  }
 
   Stream<List<SessionMediaAsset>> watchPatientMedia({
     required String patientId,
@@ -153,6 +224,9 @@ class SessionMediaRepository {
     int sortOrder = 0,
     void Function(double progress)? onProgress,
   }) async {
+    if (type == SessionMediaType.youtube) {
+      throw ArgumentError('Use addStandardYoutubeLink for YouTube resources.');
+    }
     final mediaId =
         _firestore
             .collection('programme_sessions')
@@ -193,6 +267,30 @@ class SessionMediaRepository {
     }
   }
 
+  Future<void> addStandardYoutubeLink({
+    required String sessionId,
+    required String title,
+    required String url,
+    String? description,
+    int sortOrder = 0,
+  }) async {
+    final linkId =
+        _firestore
+            .collection('programme_sessions')
+            .doc(sessionId)
+            .collection('links')
+            .doc()
+            .id;
+    await _functions.callTimed('registerStandardSessionLink', {
+      'sessionId': sessionId,
+      'linkId': linkId,
+      'title': title.trim(),
+      'description': description?.trim(),
+      'url': url.trim(),
+      'sortOrder': sortOrder,
+    });
+  }
+
   Future<void> uploadPatientMedia({
     required String patientId,
     required String sessionId,
@@ -202,6 +300,9 @@ class SessionMediaRepository {
     bool visibleToPatient = true,
     void Function(double progress)? onProgress,
   }) async {
+    if (type == SessionMediaType.youtube) {
+      throw ArgumentError('YouTube links are standard session resources only.');
+    }
     final attachmentId =
         _firestore
             .collection('patient_records')
@@ -249,10 +350,11 @@ class SessionMediaRepository {
   Future<void> archiveStandardMedia({
     required String sessionId,
     required String mediaId,
-  }) => _functions.callTimed('archiveStandardSessionMedia', {
-    'sessionId': sessionId,
-    'mediaId': mediaId,
-  });
+    bool external = false,
+  }) => _functions.callTimed(
+    external ? 'archiveStandardSessionLink' : 'archiveStandardSessionMedia',
+    {'sessionId': sessionId, external ? 'linkId' : 'mediaId': mediaId},
+  );
 
   Future<void> updateStandardMedia({
     required String sessionId,
@@ -261,14 +363,18 @@ class SessionMediaRepository {
     required int sortOrder,
     String? description,
     bool published = true,
-  }) => _functions.callTimed('updateStandardSessionMedia', {
-    'sessionId': sessionId,
-    'mediaId': mediaId,
-    'title': title,
-    'description': description,
-    'sortOrder': sortOrder,
-    'published': published,
-  });
+    bool external = false,
+  }) => _functions.callTimed(
+    external ? 'updateStandardSessionLink' : 'updateStandardSessionMedia',
+    {
+      'sessionId': sessionId,
+      external ? 'linkId' : 'mediaId': mediaId,
+      'title': title,
+      'description': description,
+      'sortOrder': sortOrder,
+      'published': published,
+    },
+  );
 
   Future<void> archivePatientMedia({
     required String patientId,
@@ -281,6 +387,7 @@ class SessionMediaRepository {
   });
 
   Future<String> downloadUrl(SessionMediaAsset asset) async {
+    if (asset.isExternal) return asset.externalUrl!;
     final result = await _functions.callTimed('getSessionMediaUrl', {
       'storagePath': asset.storagePath,
     });
@@ -315,6 +422,7 @@ class SessionMediaRepository {
       SessionMediaType.image => ['jpg', 'jpeg', 'png', 'webp'],
       SessionMediaType.video => ['mp4', 'webm', 'mov'],
       SessionMediaType.pdf => ['pdf'],
+      SessionMediaType.youtube => const <String>[],
     };
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -366,6 +474,7 @@ class SessionMediaRepository {
         SessionMediaType.video =>
           extension?.toLowerCase() == 'webm' ? 'video/webm' : 'video/mp4',
         SessionMediaType.pdf => 'application/pdf',
+        SessionMediaType.youtube => 'text/uri-list',
       };
 }
 
